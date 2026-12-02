@@ -6,7 +6,8 @@
     load_local_schemas/0,
     pre_request/4,
     post_request/4,
-    plugin_info/0
+    plugin_info/0,
+    render_error/1
 ]).
 
 -include_lib("kernel/include/logger.hrl").
@@ -63,7 +64,7 @@ pre_request(
                     Req0 = cowboy_req:set_resp_headers(
                         #{<<"content-type">> => <<"application/json">>}, Req
                     ),
-                    ErrorStruct = render_error(Errors),
+                    ErrorStruct = render(Errors, Extra, Options),
                     ErrorJson = json:encode(ErrorStruct),
                     Req1 = cowboy_req:set_resp_body(ErrorJson, Req0),
                     Req2 = cowboy_req:reply(400, Req1),
@@ -83,6 +84,11 @@ pre_request(#{extra_state := #{json_schema := _SchemaLocation}}, _Env, _Options,
     {error, body_not_parsed};
 pre_request(Req, _Env, _Options, State) ->
     {ok, Req, State}.
+
+render(Errors, Extra, Options) ->
+    Default = maps:get(json_schema_render_errors, Options, fun render_error/1),
+    Render = maps:get(json_schema_render_errors, Extra, Default),
+    Render(Errors).
 
 %%--------------------------------------------------------------------
 %% @doc
@@ -116,7 +122,8 @@ plugin_info() ->
         authors => [<<"Niclas Axelsson <niclas@burbas.se>">>],
         description => <<"Validates JSON request bodies against JSON schemas using jesse">>,
         options => [
-            {render_errors, <<"If true, validation errors are returned as JSON to the requester">>}
+            {render_errors, <<"If true, validation errors are returned as JSON to the requester">>},
+            {json_schema_render_errors, <<"fun/1 called with the validation errors when render_errors is true">>}
         ]
     }.
 

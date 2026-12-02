@@ -53,6 +53,31 @@ passed the same way:
 The validation function takes a value and a Jesse state and should return a
 new state; see the Jesse documentation for details.
 
+### Custom error bodies
+
+```erlang
+{pre_request, nova_json_schemas, #{
+    render_errors => true,
+    json_schema_render_errors => fun my_errors:body/1
+}}
+```
+
+```erlang
+{"/my_route", fun my_route:endpoint/1, #{
+    extra_state => #{
+        json_schema => "./schemas/my_schema.json",
+        json_schema_render_errors => fun my_errors:body/1
+    }
+}}
+```
+
+```erlang
+-module(my_errors).
+-export([body/1]).
+
+body(Errors) ->
+    #{valid => false, errors => nova_json_schemas:render_error(Errors)}.
+```
 
 ## Report bugs and/or contribute
 
