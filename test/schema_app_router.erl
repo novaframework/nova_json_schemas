@@ -43,7 +43,8 @@ routes(_Environment) ->
                 any_method_route("/any", "schemas/tag.json"),
                 route("/outside/absolute", outside_schema()),
                 route("/outside/parent", "../outside.json"),
-                route("/outside/nested_parent", "schemas/../../outside.json")
+                route("/outside/nested_parent", "schemas/../../outside.json"),
+                {400, fun schema_app_controller:bad_request/1, #{}}
             ]
         },
         #{
@@ -64,7 +65,7 @@ routes(_Environment) ->
             ],
             routes => [
                 route("/tags", "schemas/tag.json"),
-                route_with_errors("/unique_all_errors", "schemas/unique.json", infinity)
+                route_with_errors("/two_errors", "schemas/strings.json", 2)
             ]
         },
         #{

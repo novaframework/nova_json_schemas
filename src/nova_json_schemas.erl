@@ -55,10 +55,17 @@ named by `json_schema` in its `extra_state`.
 POST, PUT and PATCH requests must carry a decoded JSON body. Requests with
 other methods are validated only when a decoded body is present. A JSON body
 that `nova_request_plugin` would have decoded but did not is a `500`.
+
+A body that fails validation is a `400`. With `render_errors => true` this
+plugin sends the error body. Otherwise the router's `400` status route answers
+and finds the errors in its `Req` under `status_data`, as
+`#{json_schema_errors => Errors}`.
 """.
 -spec pre_request(Req :: cowboy_req:req(), Env :: any(), Options :: map(), State :: any()) ->
     {ok, Req0 :: cowboy_req:req(), NewState :: any()}
-    | {stop, Req0 :: cowboy_req:req(), NewState :: any()}.
+    | {stop, Req0 :: cowboy_req:req(), NewState :: any()}
+    | {stop, {status_page, 400, #{json_schema_errors := [map()]}}, Req0 :: cowboy_req:req(),
+        NewState :: any()}.
 pre_request(
     #{extra_state := #{json_schema := SchemaLocation} = Extra, json := JSON} = Req,
     _Env,
@@ -101,7 +108,8 @@ plugin_info() ->
         authors => [~"Niclas Axelsson <niclas@burbas.se>"],
         description => ~"Validates JSON request bodies against JSON schemas using jesse",
         options => [
-            {render_errors, ~"If true, validation errors are returned as JSON to the requester"}
+            {render_errors,
+                ~"If true, validation errors are returned as JSON to the requester. Otherwise the 400 status route of the router gets them under json_schema_errors in status_data"}
         ]
     }.
 
@@ -125,7 +133,8 @@ schema_key(SchemaLocation) ->
 
 validate_request(SchemaKey, JSON, Extra, Options, Req, State) ->
     RenderErrors = maps:get(render_errors, Options, false) =:= true,
-    JesseOpts = jesse_options(RenderErrors, maps:get(jesse_options, Extra, [])),
+    JesseOpts =
+        maps:get(jesse_options, Extra, []) ++ [{schema_loader_fun, fun jesse_database:load/1}],
     case validate_json(SchemaKey, JSON, JesseOpts) of
         ok ->
             {ok, Req, State};
@@ -141,20 +150,13 @@ validate_request(SchemaKey, JSON, Extra, Options, Req, State) ->
             {stop, cowboy_req:reply(500, Req), State}
     end.
 
-%% A bare 400 needs only the first error, so the route's allowed_errors
-%% applies only when the errors are rendered.
-jesse_options(true, RouteOpts) ->
-    RouteOpts ++ [{schema_loader_fun, fun jesse_database:load/1}];
-jesse_options(false, RouteOpts) ->
-    [{allowed_errors, 0} | proplists:delete(allowed_errors, RouteOpts)] ++
-        [{schema_loader_fun, fun jesse_database:load/1}].
-
 reply_invalid(Errors, true, Req, State) ->
     Body = json:encode([render_error(Error) || Error <- Errors]),
     Req0 = cowboy_req:reply(400, #{~"content-type" => ~"application/json"}, Body, Req),
     {stop, Req0, State};
-reply_invalid(_Errors, false, Req, State) ->
-    {stop, cowboy_req:reply(400, Req), State}.
+reply_invalid(Errors, false, Req, State) ->
+    Data = #{json_schema_errors => [render_error(Error) || Error <- Errors]},
+    {stop, {status_page, 400, Data}, Req, State}.
 
 reject_undecoded_body(SchemaKey, #{method := Method} = Req, State) ->
     BodyRequired = lists:member(Method, ?BODY_METHODS),

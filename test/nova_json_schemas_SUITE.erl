@@ -11,7 +11,7 @@
     render_errors_hides_schema_and_paths/1,
     render_errors_uses_json_pointer_paths/1,
     jesse_allowed_errors_can_be_overridden/1,
-    invalid_body_without_render_errors_is_bare_400/1,
+    status_route_formats_the_errors/1,
     put_and_patch_are_validated/1,
     post_without_body_is_400/1,
     form_body_is_415/1,
@@ -26,7 +26,7 @@
     route_without_schema_is_untouched/1,
     errors_stop_at_the_first_by_default/1,
     route_allowed_errors_raises_the_count/1,
-    route_allowed_errors_is_ignored_without_render_errors/1,
+    route_allowed_errors_reaches_the_status_route/1,
     mixed_case_json_type_is_validated/1,
     patch_415_sends_accept_patch/1,
     binary_schema_key_is_validated/1,
@@ -53,7 +53,7 @@ all() ->
         render_errors_hides_schema_and_paths,
         render_errors_uses_json_pointer_paths,
         jesse_allowed_errors_can_be_overridden,
-        invalid_body_without_render_errors_is_bare_400,
+        status_route_formats_the_errors,
         put_and_patch_are_validated,
         post_without_body_is_400,
         form_body_is_415,
@@ -68,7 +68,7 @@ all() ->
         route_without_schema_is_untouched,
         errors_stop_at_the_first_by_default,
         route_allowed_errors_raises_the_count,
-        route_allowed_errors_is_ignored_without_render_errors,
+        route_allowed_errors_reaches_the_status_route,
         mixed_case_json_type_is_validated,
         patch_415_sends_accept_patch,
         binary_schema_key_is_validated,
@@ -253,8 +253,22 @@ jesse_allowed_errors_can_be_overridden(_Config) ->
     {400, _, Body} = post_json("/first_error", #{~"name" => 5}),
     ?assertEqual(1, length(decode_errors(Body))).
 
-invalid_body_without_render_errors_is_bare_400(_Config) ->
-    {400, _, <<>>} = post_json("/plain/tags", #{~"name" => 5}).
+status_route_formats_the_errors(_Config) ->
+    {400, _, Body} = post_json("/plain/tags", #{~"name" => ~"erlang"}),
+    ?assertEqual(
+        #{
+            ~"valid" => false,
+            ~"errors" => [
+                #{
+                    ~"error_context" => ~"schema_violation",
+                    ~"error_type" => ~"missing_required_property",
+                    ~"path" => ~"",
+                    ~"property" => ~"slug"
+                }
+            ]
+        },
+        json:decode(Body)
+    ).
 
 put_and_patch_are_validated(_Config) ->
     {400, _, _} = request(put, "/tags", [{"content-type", "application/json"}], ~"{}"),
@@ -321,9 +335,9 @@ route_allowed_errors_raises_the_count(_Config) ->
     {400, _, Two} = post_json("/two_errors", lists:duplicate(30, 1)),
     ?assertEqual(3, length(decode_errors(Two))).
 
-route_allowed_errors_is_ignored_without_render_errors(_Config) ->
-    {Millis, {400, _, <<>>}} = timed_post("/plain/unique_all_errors", huge_duplicate_ids()),
-    ?assert(Millis < 2000, Millis).
+route_allowed_errors_reaches_the_status_route(_Config) ->
+    {400, _, Body} = post_json("/plain/two_errors", lists:duplicate(30, 1)),
+    ?assertMatch(#{~"errors" := [_, _, _]}, json:decode(Body)).
 
 mixed_case_json_type_is_validated(_Config) ->
     ets:delete_all_objects(?LOG_TABLE),
