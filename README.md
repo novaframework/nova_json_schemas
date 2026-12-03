@@ -114,7 +114,7 @@ See [ADR 0001](docs/adr/0001-json-schema-route-key.md).
 | Situation | Status |
 | --- | --- |
 | Body is valid | request continues to the controller |
-| Body fails the schema | `400`, with an error body if `render_errors => true` |
+| Body fails the schema | `400`, with the error body below if `render_errors => true`, otherwise from the router's `400` status route (see [Your own error body](#your-own-error-body)) |
 | No body (`POST`/`PUT`/`PATCH`) | `400` |
 | Body is not JSON (form, `text/plain`, `application/json-seq`, no `content-type`) | `415`, with `accept: application/json` (and `accept-patch: application/json` on `PATCH`) |
 | JSON body that is empty or malformed | `400` (sent by `nova_request_plugin`) |
@@ -152,8 +152,35 @@ An integer in the body too large for jesse to divide by `multipleOf` (or
 draft-03 `divisibleBy`) fails validation with `error_type`
 `not_multiple_of` and `path` `""`.
 
-Without `render_errors` (the default) the `400` has no body, and jesse stops at
-the first error.
+## Your own error body
+
+Without `render_errors` (the default) the plugin leaves the `400` to the
+router's `400` status route, so one controller can answer every rejected
+request in the application's own format. The route finds the errors, in the
+form described above, in its `Req` under `status_data`:
+
+```erlang
+routes(_Environment) ->
+    [#{prefix => "",
+       plugins => [{pre_request, nova_request_plugin, #{decode_json_body => true}},
+                   {pre_request, nova_json_schemas, #{}}],
+       routes => [{"/tags", fun tag_controller:create/1,
+                   #{methods => [post], extra_state => #{json_schema => "schemas/tag.json"}}},
+                  {400, fun error_controller:bad_request/1, #{}}]}].
+```
+
+```erlang
+-module(error_controller).
+-export([bad_request/1]).
+
+bad_request(#{status_data := #{json_schema_errors := Errors}}) ->
+    {json, 400, #{}, #{valid => false, errors => Errors}};
+bad_request(_Req) ->
+    {status, 400}.
+```
+
+A status route serves the whole application, not one prefix. Without a `400`
+status route the `400` has no body.
 
 ## Options
 
@@ -161,7 +188,7 @@ Plugin options, in the plugin's options map:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `render_errors` | `false` | send the error body described above |
+| `render_errors` | `false` | send the error body described above instead of leaving the `400` to the router's status route |
 
 Route options, in `extra_state`:
 
@@ -179,12 +206,10 @@ Route options, in `extra_state`:
 }}
 ```
 
-With `render_errors => true` the route's `jesse_options` go to jesse as
-they are, so `allowed_errors` sets how many errors jesse collects: the
-default `0` stops at the first error and `{allowed_errors, N}` stops after
-`N + 1` errors. Without `render_errors` the `400` has no body, so jesse
-always stops at the first error. See the jesse documentation for the other
-options.
+The route's `jesse_options` go to jesse as they are, so `allowed_errors`
+sets how many errors jesse collects: the default `0` stops at the first
+error and `{allowed_errors, N}` stops after `N + 1` errors. See the jesse
+documentation for the other options.
 
 Keep `N` small and finite, such as 10. The client controls how many errors a
 body has, and with jesse 1.8.x collecting errors costs CPU time that grows
