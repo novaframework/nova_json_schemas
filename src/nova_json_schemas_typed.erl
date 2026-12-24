@@ -5,7 +5,8 @@ The `json_type` mode of `nova_json_schemas`.
 A route with `extra_state => #{json_type => {Module, Type}}` gets its JSON body
 decoded by [spectra](https://hex.pm/packages/spectra) into the Erlang term the
 type describes. The term is put on the request as `typed_body`. A body that does
-not match the type is answered with a `400`.
+not match the type is answered with a `400`, and a body longer than
+`max_body_length` bytes with a `413`.
 """.
 
 -export([
@@ -19,12 +20,15 @@ not match the type is answered with a `400`.
 -include_lib("spectra/include/spectra.hrl").
 
 -define(MAX_POINTER, 256).
+-define(MAX_BODY_LENGTH, 1000000).
+-define(CHUNK_LENGTH, 64000).
 
 -type json_type() :: {module(), atom() | spectra:sp_type_reference()}.
 -type problem() ::
     both_json_schema_and_json_type
     | {invalid_json_type, term()}
-    | {unusable_json_type, json_type(), term()}.
+    | {unusable_json_type, json_type(), term()}
+    | {invalid_max_body_length, term()}.
 -type rendered() :: #{
     error_context := schema_violation | invalid_json,
     error_type := atom(),
@@ -39,14 +43,29 @@ Validates the request body against `{Module, Type}` and puts the decoded term
 on the request under `typed_body`.
 
 A `json` key set by `nova_request_plugin` is reused, so the body is never
-decoded twice. Without it the plugin reads the raw body itself.
+decoded twice. Without it the plugin reads the raw body itself, at most
+`max_body_length` bytes: the route's `extra_state` value, else the plugin
+option, else 1 000 000. `infinity` lifts the limit. A longer body is answered
+with a `413` and not decoded.
 """.
 -spec pre_request(cowboy_req:req(), term(), map(), State) ->
     {ok, cowboy_req:req(), State} | {stop, cowboy_req:req(), State}.
 pre_request(Req, {Mod, Type}, Options, State) when
     is_atom(Mod), is_atom(Type) orelse is_tuple(Type)
 ->
-    case body(Req) of
+    case limit(Req, Options) of
+        {ok, Max} ->
+            typed(Req, Mod, Type, Max, Options, State);
+        {error, Bad} ->
+            ?LOG_ERROR(#{msg => ~"max_body_length must be a byte count or infinity", value => Bad}),
+            {stop, cowboy_req:reply(500, Req), State}
+    end;
+pre_request(Req, JsonType, _Options, State) ->
+    ?LOG_ERROR(#{msg => ~"json_type must be {Module, Type}", json_type => JsonType}),
+    {stop, cowboy_req:reply(500, Req), State}.
+
+typed(Req, Mod, Type, Max, Options, State) ->
+    case body(Req, Max) of
         {json, Json, Req0} ->
             decode(Req0, Mod, Type, Json, [pre_decoded], Options, State);
         {raw, Body, Req0} ->
@@ -55,11 +74,24 @@ pre_request(Req, {Mod, Type}, Options, State) when
             {ok, Req0, State};
         unsupported ->
             Req0 = cowboy_req:reply(415, #{~"accept" => ~"application/json"}, Req),
-            {stop, Req0, State}
-    end;
-pre_request(Req, JsonType, _Options, State) ->
-    ?LOG_ERROR(#{msg => ~"json_type must be {Module, Type}", json_type => JsonType}),
-    {stop, cowboy_req:reply(500, Req), State}.
+            {stop, Req0, State};
+        {too_large, Req0} ->
+            ?LOG_WARNING(#{
+                msg => ~"typed body refused", reason => ~"body too large", max_body_length => Max
+            }),
+            {stop, cowboy_req:reply(413, #{~"connection" => ~"close"}, Req0), State}
+    end.
+
+limit(#{extra_state := #{max_body_length := Max}}, _Options) -> valid(Max);
+limit(_Req, #{max_body_length := Max}) -> valid(Max);
+limit(_Req, _Options) -> {ok, ?MAX_BODY_LENGTH}.
+
+valid(infinity) -> {ok, infinity};
+valid(Max) when is_integer(Max), Max >= 0 -> {ok, Max};
+valid(Bad) -> {error, Bad}.
+
+over(_Size, infinity) -> false;
+over(Size, Max) -> Size > Max.
 
 -doc """
 Checks every route of the running Nova applications and raises if one is
@@ -109,9 +141,12 @@ object, with the field's name in `property`. The offending value is not echoed.
 render(Errors) ->
     [entry(E) || E <- Errors].
 
-body(#{json := Json} = Req) ->
-    {json, Json, Req};
-body(#{method := Method} = Req) ->
+body(#{json := Json} = Req, Max) ->
+    case over(byte_size(maps:get(body, Req, <<>>)), Max) of
+        true -> {too_large, Req};
+        false -> {json, Json, Req}
+    end;
+body(#{method := Method} = Req, Max) ->
     case cowboy_req:has_body(Req) of
         false ->
             case lists:member(Method, [~"GET", ~"HEAD", ~"DELETE", ~"OPTIONS"]) of
@@ -120,21 +155,40 @@ body(#{method := Method} = Req) ->
             end;
         true ->
             case is_json(Req) of
-                true -> read(Req);
+                true -> read(Req, Max);
                 false -> unsupported
             end
     end.
 
-read(#{has_read_body := true} = Req) ->
-    {raw, maps:get(body, Req, <<>>), Req};
-read(Req) ->
-    {Body, Req0} = read(Req, <<>>),
-    {raw, Body, Req0#{body => Body}}.
+read(#{has_read_body := true} = Req, Max) ->
+    Body = maps:get(body, Req, <<>>),
+    case over(byte_size(Body), Max) of
+        true -> {too_large, Req};
+        false -> {raw, Body, Req}
+    end;
+read(Req, Max) ->
+    case maps:get(body_length, Req, undefined) of
+        Length when is_integer(Length) ->
+            case over(Length, Max) of
+                true -> {too_large, Req};
+                false -> read(Req, Max, <<>>)
+            end;
+        _ ->
+            read(Req, Max, <<>>)
+    end.
 
-read(Req, Acc) ->
-    case cowboy_req:read_body(Req) of
-        {ok, Data, Req0} -> {<<Acc/binary, Data/binary>>, Req0};
-        {more, Data, Req0} -> read(Req0, <<Acc/binary, Data/binary>>)
+read(Req, Max, Acc) ->
+    Chunk =
+        case Max of
+            infinity -> ?CHUNK_LENGTH;
+            _ -> min(?CHUNK_LENGTH, Max - byte_size(Acc) + 1)
+        end,
+    {Status, Data, Req0} = cowboy_req:read_body(Req, #{length => Chunk}),
+    Body = <<Acc/binary, Data/binary>>,
+    case {Status, over(byte_size(Body), Max)} of
+        {_, true} -> {too_large, Req0};
+        {ok, false} -> {raw, Body, Req0#{body => Body}};
+        {more, false} -> read(Req0, Max, Body)
     end.
 
 is_json(Req) ->
@@ -233,6 +287,11 @@ check_route(_) ->
 
 check_extra(Path, #{json_schema := _, json_type := _}) ->
     [{Path, both_json_schema_and_json_type}];
+check_extra(Path, #{json_type := _, max_body_length := Max} = Extra) ->
+    case valid(Max) of
+        {ok, _} -> check_extra(Path, maps:remove(max_body_length, Extra));
+        {error, Bad} -> [{Path, {invalid_max_body_length, Bad}}]
+    end;
 check_extra(Path, #{json_type := {Mod, Type}}) when
     is_atom(Mod), is_atom(Type) orelse is_tuple(Type)
 ->

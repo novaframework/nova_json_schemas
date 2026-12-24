@@ -125,7 +125,9 @@ plugin_info() ->
         description =>
             <<"Validates JSON request bodies against JSON schemas using jesse, or decodes them into Erlang types using spectra">>,
         options => [
-            {render_errors, <<"If true, validation errors are returned as JSON to the requester">>}
+            {render_errors, <<"If true, validation errors are returned as JSON to the requester">>},
+            {max_body_length,
+                <<"json_type routes: reply 413 to a body longer than this many bytes, or infinity (default 1 000 000)">>}
         ]
     }.
 

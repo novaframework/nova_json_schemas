@@ -165,6 +165,8 @@ check_routes_test() ->
                 {"/bad", {c, f}, #{extra_state => #{json_type => new_user}}},
                 {"/nomod", {c, f}, #{extra_state => #{json_type => {zz_no_such_module, t}}}},
                 {"/notype", {c, f}, #{extra_state => #{json_type => {typed_body_types, nope}}}},
+                {"/cap", {c, f}, #{extra_state => #{json_type => ?USER, max_body_length => big}}},
+                {"/capok", {c, f}, #{extra_state => #{json_type => ?USER, max_body_length => 10}}},
                 {"/plain", {c, f}},
                 {404, {c, f}, #{}}
             ]
@@ -175,10 +177,61 @@ check_routes_test() ->
             {"/both", both_json_schema_and_json_type},
             {"/bad", {invalid_json_type, new_user}},
             {"/nomod", {unusable_json_type, {zz_no_such_module, t}, _}},
-            {"/notype", {unusable_json_type, {typed_body_types, nope}, _}}
+            {"/notype", {unusable_json_type, {typed_body_types, nope}, _}},
+            {"/cap", {invalid_max_body_length, big}}
         ],
         nova_json_schemas_typed:check_routes(Routes)
     ).
+
+over_route_cap_is_413_test() ->
+    Req = (post(binary:copy(~"x", 50)))#{
+        extra_state => #{json_type => ?USER, max_body_length => 10}
+    },
+    ?assertMatch({413, <<>>}, reply(call(Req, ?RENDER))).
+
+over_plugin_cap_is_413_test() ->
+    ?assertMatch(
+        {413, _},
+        reply(run(post(~"{\"x\":1,\"y\":2}"), {typed_body_plain, point}, #{max_body_length => 5}))
+    ).
+
+route_cap_overrides_plugin_cap_test() ->
+    Req = (post(~"{\"x\":1,\"y\":2}"))#{
+        extra_state => #{json_type => {typed_body_plain, point}, max_body_length => infinity}
+    },
+    ?assertMatch({ok, #{typed_body := {point, 1, 2}}, st}, call(Req, #{max_body_length => 5})).
+
+known_length_over_default_cap_is_413_test() ->
+    Req = (post(~"{\"x\":1,\"y\":2}"))#{body_length => 1000001},
+    ?assertMatch({413, _}, reply(run(Req, {typed_body_plain, point}, #{}))).
+
+body_read_in_chunks_test() ->
+    Pad = binary:copy(~"a", 70000),
+    Body = <<"{\"x\":1,\"y\":2,\"pad\":\"", Pad/binary, "\"}">>,
+    {ok, Req, st} = run(post(Body), {typed_body_plain, point}, #{}),
+    ?assertEqual({point, 1, 2}, maps:get(typed_body, Req)),
+    ?assertEqual(Body, maps:get(body, Req)).
+
+body_at_the_cap_is_read_test() ->
+    Body = ~"{\"x\":1,\"y\":2}",
+    Opts = #{max_body_length => byte_size(Body)},
+    ?assertMatch(
+        {ok, #{typed_body := {point, 1, 2}}, st}, run(post(Body), {typed_body_plain, point}, Opts)
+    ).
+
+already_read_body_over_cap_is_413_test() ->
+    Body = ~"{\"x\":1,\"y\":2}",
+    Decoded = (req(~"POST", json_headers(), ~""))#{json => #{~"x" => 1, ~"y" => 2}, body => Body},
+    Raw = (req(~"POST", json_headers(), ~""))#{
+        has_body => true, has_read_body => true, body => Body
+    },
+    [
+        ?assertMatch({413, _}, reply(run(R, {typed_body_plain, point}, #{max_body_length => 3})))
+     || R <- [Decoded, Raw]
+    ].
+
+invalid_cap_is_500_test() ->
+    ?assertMatch({500, _}, reply(run(post(~"{}"), ?USER, #{max_body_length => -1}))).
 
 pointer_escape_test() ->
     Errors = [
@@ -215,6 +268,10 @@ reply({stop, #{pid := Conn}, st}) ->
 
 conn(Test, Body) ->
     receive
+        {{_, _}, {read_body, From, Ref, Length, _}} when byte_size(Body) > Length ->
+            <<Chunk:Length/binary, Rest/binary>> = Body,
+            From ! {request_body, Ref, nofin, Chunk},
+            conn(Test, Rest);
         {{_, _}, {read_body, From, Ref, _, _}} ->
             From ! {request_body, Ref, fin, byte_size(Body), Body},
             conn(Test, Body);

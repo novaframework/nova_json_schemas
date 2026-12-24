@@ -119,12 +119,34 @@ If you use both plugins, the order is the same as for `json_schema` (see the
 note above): `nova_request_plugin` has to run first, or it will find the body
 already read.
 
+### Body size limit
+
+A typed body longer than `max_body_length` bytes is answered with `413` and
+`connection: close`, and is not decoded. The default is `1000000` (1 MB), and
+`infinity` lifts the limit. Set it on the plugin, or per route, where it wins:
+
+```erlang
+{pre_request, nova_json_schemas, #{render_errors => true, max_body_length => 64000}}
+
+{"/uploads", {upload_api, create},
+ #{methods => [post],
+   extra_state => #{json_type => {upload_api, upload}, max_body_length => 5000000}}}
+```
+
+The plugin stops reading as soon as the body passes the limit, and refuses a
+request whose `content-length` is already over it without reading. A body that
+`nova_request_plugin` has already read is checked against the same limit. The
+name matches the `max_body_length` option of `nova_request_plugin` in Nova
+releases that limit request bodies. An invalid value on a route stops the
+application at boot.
+
 | Request | Answer |
 | --- | --- |
 | body matches the type | the controller runs, with `typed_body` set |
 | body does not match the type | `400` |
 | body is not valid JSON, or a POST, PUT or PATCH has no body | `400` |
 | body with a content type other than `application/json` or `application/*+json` | `415` with `accept: application/json` |
+| body longer than `max_body_length` | `413` with `connection: close` |
 | GET, HEAD, DELETE or OPTIONS without a body | the controller runs, without `typed_body` |
 | spectra cannot load the type at request time | `500` and an error log |
 
