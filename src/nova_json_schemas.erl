@@ -133,7 +133,7 @@ post_request(Req, _Env, _Options, State) ->
 plugin_info() ->
     #{
         title => <<"Nova JSON Schema plugin">>,
-        version => <<"0.2.0">>,
+        version => version(),
         url => <<"https://github.com/novaframework/nova_json_schemas">>,
         authors => [<<"Niclas Axelsson <niclas@burbas.se>">>],
         description => <<"Validates JSON request bodies against JSON schemas using jesse">>,
@@ -141,6 +141,12 @@ plugin_info() ->
             {render_errors, <<"If true, validation errors are returned as JSON to the requester">>}
         ]
     }.
+
+version() ->
+    case application:get_key(nova_json_schemas, vsn) of
+        {ok, Vsn} -> list_to_binary(Vsn);
+        undefined -> ~"unknown"
+    end.
 
 validate_json(SchemaLocation, Json, JesseOpts) ->
     case jesse:validate(SchemaLocation, Json, JesseOpts) of
