@@ -25,7 +25,7 @@ routes(_Environment) ->
                    {pre_request, nova_request_plugin, #{decode_json_body => true}}
 		   ],
 	routes => [
-	       {"/my_route", {my_controller, do_something}, #{extra_state => #{json_schema => "./schemas/my_schema.jsons"}}}
+	       {"/my_route", {my_controller, do_something}, #{extra_state => #{json_schema => "schemas/my_schema.json"}}}
 	         ]
 	}
     ].
@@ -33,7 +33,7 @@ routes(_Environment) ->
 
 **Note!** You need to invoke the `nova_request_plugin` with `decode_json_body` set to true _AFTER_ the `nova_json_schemas` in the list since Nova runs the plugins bottom-up.
 
-Then put `my_schema.jsons` that contains the schema in your `priv/schemas/` directory (json schemas is read related from priv-directory of your main nova application).
+Then put `my_schema.json` in the `priv/schemas/` directory of your main Nova application. At start the plugin loads every `.json` file under `priv/schemas/` and registers it under its path relative to `priv`, such as `schemas/my_schema.json`; use that path as `json_schema`. A path that was not loaded at start is read from `priv` on first use.
 
 ### Additional validation and other options to Jesse
 
