@@ -12,11 +12,11 @@ permissions:
 
 jobs:
   ci:
-    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.13.1
+    uses: Taure/erlang-ci/.github/workflows/ci.yml@v2.15.3
     with:
       version-file: '.tool-versions'
       enable-ex-doc: true
-      enable-audit: false
+      enable-audit: true
       enable-sbom: true
       enable-sbom-scan: true
       enable-dependency-submission: true
@@ -24,3 +24,4 @@ jobs:
       enable-elp-lint: true
       enable-elp-eqwalize: true
       elp-eqwalize-scope: 'all'
+      audit-provenance: true
