@@ -23,12 +23,15 @@ not match the type is answered with a `400`, and a body longer than
 -define(MAX_BODY_LENGTH, 1000000).
 -define(CHUNK_LENGTH, 64000).
 
+-doc "A route's `json_type`: a module and the name or reference of one of its types.".
 -type json_type() :: {module(), atom() | spectra:sp_type_reference()}.
+-doc "Why `check_routes/1` refused a route's `json_type` configuration.".
 -type problem() ::
     both_json_schema_and_json_type
     | {invalid_json_type, term()}
     | {unusable_json_type, json_type(), term()}
     | {invalid_max_body_length, term()}.
+-doc "One decode error as it appears in the `400` response body.".
 -type rendered() :: #{
     error_context := schema_violation | invalid_json,
     error_type := atom(),
