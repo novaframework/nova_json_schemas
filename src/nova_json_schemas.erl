@@ -33,6 +33,7 @@ Loads every schema known to `jesse_database`, then calls
 init() ->
     jesse_database:load_all(),
     load_local_schemas(),
+    nova_json_schemas_typed:check_apps(),
     #{}.
 
 -doc """
@@ -74,6 +75,13 @@ been decoded, logs an error and returns `{error, body_not_parsed}`.
     {ok, Req0 :: cowboy_req:req(), NewState :: any()}
     | {stop, Req0 :: cowboy_req:req(), NewState :: any()}
     | {error, Reason :: term()}.
+pre_request(#{extra_state := #{json_schema := _, json_type := _}} = Req, _Env, _Options, State) ->
+    ?LOG_ERROR(#{
+        msg => ~"route sets both json_schema and json_type", path => maps:get(path, Req, undefined)
+    }),
+    {stop, cowboy_req:reply(500, Req), State};
+pre_request(#{extra_state := #{json_type := JsonType}} = Req, _Env, Options, State) ->
+    nova_json_schemas_typed:pre_request(Req, JsonType, Options, State);
 pre_request(
     Req = #{extra_state := #{json_schema := SchemaLocation} = Extra, json := JSON},
     _Env,
@@ -136,9 +144,12 @@ plugin_info() ->
         version => version(),
         url => <<"https://github.com/novaframework/nova_json_schemas">>,
         authors => [<<"Niclas Axelsson <niclas@burbas.se>">>],
-        description => <<"Validates JSON request bodies against JSON schemas using jesse">>,
+        description =>
+            <<"Validates JSON request bodies against JSON schemas using jesse, or decodes them into Erlang types using spectra">>,
         options => [
-            {render_errors, <<"If true, validation errors are returned as JSON to the requester">>}
+            {render_errors, <<"If true, validation errors are returned as JSON to the requester">>},
+            {max_body_length,
+                <<"json_type routes: reply 413 to a body longer than this many bytes, or infinity (default 1 000 000)">>}
         ]
     }.
 
